@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Simple Voice Recorder</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: linear-gradient(160deg, #eff6ff, #eef2ff);
+      color: var(--text);
+      font-family: "Segoe UI", "Calibri", "Trebuchet MS", sans-serif;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+
+    .app {
+      width: min(760px, 100%);
+      background: var(--card);
+      border-radius: 16px;
+      box-shadow: 0 14px 30px rgba(15, 23, 42, 0.12);
+      padding: 24px;
+    }
+
+    h1 {
+      margin: 0 0 16px;
+      font-size: 1.5rem;
+    }
+
+    .controls {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    button {
+      border: none;
+      border-radius: 10px;
+      padding: 10px 14px;
+      cursor: pointer;
+      font-weight: 600;
+      color: #fff;
+      background: var(--accent);
+    }
+
+    button:hover {
+      background: var(--accent-hover);
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .danger {
+      background: var(--danger);
+    }
+
+    .danger:hover {
+      background: var(--danger-hover);
+    }
+
+    .status {
+      color: var(--muted);
+      min-height: 1.2em;
+      margin: 8px 0 16px;
+    }
+
+    audio {
+      width: 100%;
+      margin-bottom: 10px;
+    }
+
+    .history {
+      display: grid;
+      gap: 10px;
+    }
+
+    .history-item {
+      border: 1px solid #e5e7eb;
+      border-radius: 12px;
+      padding: 12px;
+      background: #fbfdff;
+      display: grid;
+      gap: 8px;
+    }
+
+    .history-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <h1>Simple Voice Recorder</h1>
+    <div class="controls">
+      <button id="recordBtn">🎙️ Record</button>
+      <button id="startOverBtn" class="danger" disabled>Start Over</button>
+    </div>
+    <p id="status" class="status">Ready to record.</p>
+    <audio id="previewPlayer" controls></audio>
+
+    <h2 style="margin: 22px 0 10px;">Last 10 recordings</h2>
+    <div id="history" class="history"></div>
+  </main>
+
+  <script>
+    const STORAGE_KEY = "voice_recorder_last_10";
+    const MAX_ITEMS = 10;
+
+    const recordBtn = document.getElementById("recordBtn");
+    const startOverBtn = document.getElementById("startOverBtn");
+    const statusText = document.getElementById("status");
+    const previewPlayer = document.getElementById("previewPlayer");
+    const historyContainer = document.getElementById("history");
+
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let isRecording = false;
+    let objectUrl = "";
+
+    const canUseSpeechCapture = "MediaRecorder" in window && navigator.mediaDevices?.getUserMedia;
+
+    function loadHistory() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw ? JSON.parse(raw) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function saveHistory(items) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+    }
+
+    function toDataUrl(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function addRecordingToHistory(blob) {
+      const dataUrl = await toDataUrl(blob);
+      const label = new Date().toLocaleString();
+      const previous = loadHistory();
+
+      previous.unshift({
+        id: `r_${Date.now()}`,
+        label,
+        type: blob.type || "audio/webm",
+        dataUrl,
+      });
+
+      const next = previous.slice(0, MAX_ITEMS);
+      saveHistory(next);
+      renderHistory(next);
+      return dataUrl;
+    }
+
+    function deleteRecordingById(id) {
+      const next = loadHistory().filter((entry) => entry.id !== id);
+      saveHistory(next);
+      renderHistory(next);
+    }
+
+    function clearCurrent() {
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+        objectUrl = "";
+      }
+      previewPlayer.removeAttribute("src");
+      previewPlayer.load();
+      startOverBtn.disabled = true;
+      statusText.textContent = "Ready to record.";
+    }
+
+    function renderHistory(items = loadHistory()) {
+      historyContainer.innerHTML = "";
+
+      if (!items.length) {
+        const empty = document.createElement("p");
+        empty.textContent = "No recordings saved yet.";
+        empty.style.color = "var(--muted)";
+        historyContainer.appendChild(empty);
+        return;
+      }
+
+      items.forEach((entry) => {
+        const item = document.createElement("div");
+        item.className = "history-item";
+
+        const top = document.createElement("div");
+        top.className = "history-meta";
+
+        const title = document.createElement("div");
+        title.textContent = entry.label;
+
+        const delBtn = document.createElement("button");
+        delBtn.className = "danger";
+        delBtn.textContent = "Delete";
+        delBtn.type = "button";
+        delBtn.addEventListener("click", () => deleteRecordingById(entry.id));
+
+        top.appendChild(title);
+        top.appendChild(delBtn);
+
+        const player = document.createElement("audio");
+        player.controls = true;
+        player.src = entry.dataUrl;
+
+        item.appendChild(top);
+        item.appendChild(player);
+        historyContainer.appendChild(item);
+      });
+    }
+
+    async function startRecording() {
+      if (!canUseSpeechCapture) {
+        statusText.textContent = "MediaRecorder is not supported in this browser.";
+        return;
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaRecorder = new MediaRecorder(stream);
+        audioChunks = [];
+
+        mediaRecorder.ondataavailable = (event) => {
+          if (event.data && event.data.size > 0) {
+            audioChunks.push(event.data);
+          }
+        };
+
+        mediaRecorder.onstop = async () => {
+          const blob = new Blob(audioChunks, { type: "audio/webm" });
+          const dataUrl = await addRecordingToHistory(blob);
+          if (objectUrl) {
+            URL.revokeObjectURL(objectUrl);
+          }
+          objectUrl = URL.createObjectURL(blob);
+          previewPlayer.src = objectUrl;
+          statusText.textContent = "Recording stopped. You can replay below, then press Start Over or Record again.";
+          startOverBtn.disabled = false;
+
+          stream.getTracks().forEach((track) => track.stop());
+        };
+
+        mediaRecorder.onerror = () => {
+          statusText.textContent = "An error occurred while recording.";
+          clearCurrent();
+        };
+
+        mediaRecorder.start();
+        isRecording = true;
+        recordBtn.textContent = "⏹ Stop";
+        statusText.textContent = "Recording… Speak now.";
+      } catch (error) {
+        statusText.textContent = "Could not access microphone. Please allow microphone permission.";
+        clearCurrent();
+      }
+    }
+
+    function stopRecording() {
+      if (!mediaRecorder || mediaRecorder.state !== "recording") return;
+      mediaRecorder.stop();
+      isRecording = false;
+      recordBtn.textContent = "🎙️ Record";
+    }
+
+    recordBtn.addEventListener("click", async () => {
+      if (!isRecording) {
+        clearCurrent();
+        await startRecording();
+      } else {
+        stopRecording();
+      }
+    });
+
+    startOverBtn.addEventListener("click", () => {
+      clearCurrent();
+    });
+
+    renderHistory();
+  </script>
+</body>
+</html>
